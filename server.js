@@ -1,26 +1,39 @@
 import express from "express";
-import OpenAI from "openai";
 const app = express();
 app.use(express.json({limit:"1mb"}));
-app.get("/api/status",(_req,res)=>res.json({ready:Boolean(process.env.OPENAI_API_KEY)}));
+app.get("/api/status",(_req,res)=>res.json({ready:Boolean(process.env.GEMINI_API_KEY)}));
 app.post("/api/chat",async(req,res)=>{
   try{
-    if(!process.env.OPENAI_API_KEY)return res.status(503).json({error:"Add OPENAI_API_KEY in Render environment settings to activate MINA."});
-    const client=new OpenAI({apiKey:process.env.OPENAI_API_KEY});
+    const apiKey=process.env.GEMINI_API_KEY;
+    if(!apiKey)return res.status(503).json({error:"Add GEMINI_API_KEY in Render environment settings to activate MINA."});
     const messages=Array.isArray(req.body.messages)?req.body.messages.slice(-20):[];
-    const response=await client.responses.create({
-      model:process.env.OPENAI_MODEL||"gpt-6.3-astra",
-      reasoning:{effort:"low"},
-      instructions:"You are MINA, a capable, warm, concise personal AI assistant. Be practical, perceptive, and honest about actions you cannot perform. Use web search for current facts when useful.",
-      tools:[{type:"web_search"}],
-      input:messages.filter(m=>m&&["user","assistant"].includes(m.role)&&typeof m.content==="string").map(m=>({role:m.role,content:m.content.slice(0,5000)}))
+    const contents=messages.filter(m=>m&&["user","assistant"].includes(m.role)&&typeof m.content==="string").map(m=>({
+      role:m.role==="assistant"?"model":"user",
+      parts:[{text:m.content.slice(0,5000)}]
+    }));
+    const response=await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key="+encodeURIComponent(apiKey),{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        systemInstruction:{parts:[{text:"You are MINA, a capable, warm, concise personal AI assistant. Be practical, perceptive, and honest about actions you cannot perform. Use Google Search grounding for current facts when useful."}]},
+        contents,
+        tools:[{googleSearch:{}}],
+        generationConfig:{temperature:0.7}
+      })
     });
-    res.json({reply:response.output_text||"I'm here. What would you like to work on?"});
+    const data=await response.json();
+    if(!response.ok){
+      const detail=data?.error?.message||"Gemini API request failed.";
+      console.error("MINA Gemini request failed:",response.status,detail);
+      if(response.status===429)return res.status(503).json({error:"MINA has reached the free Gemini usage limit for now. Please wait and try again later."});
+      if(response.status===401||response.status===403)return res.status(503).json({error:"Google did not accept this Gemini key or the project is not eligible for free API access. Check the key and Free Tier status in Google AI Studio."});
+      return res.status(503).json({error:"Gemini could not process that request: "+detail});
+    }
+    const reply=(data.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("").trim();
+    res.json({reply:reply||"I'm here. What would you like to work on?"});
   }catch(e){
-    console.error("MINA AI request failed:",e.status||"",e.code||"",e.message||"");
-    if(e.status===429||e.code==="insufficient_quota")return res.status(503).json({error:"MINA's OpenAI API account has no credits remaining. Add API billing credits at https://platform.openai.com/settings/organization/billing/, then try again."});
-    if(e.status===401)return res.status(503).json({error:"MINA's OpenAI API key was rejected. Create a new API key and save it as OPENAI_API_KEY in Render."});
-    res.status(500).json({error:"MINA could not reach the AI service. Please check the OpenAI API settings and Render logs."});
+    console.error("MINA Gemini connection failed:",e.message||"");
+    res.status(500).json({error:"MINA could not reach Gemini. Please try again in a moment."});
   }
 });
 app.get("/",(_req,res)=>res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#10130f"><title>MINA — Personal AI</title><style>
